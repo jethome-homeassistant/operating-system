@@ -14,11 +14,11 @@ supervisor_image=$(. "${build_dir}/os-release.supervisor" && echo "${SUPERVISOR_
 # shellcheck disable=SC1091,SC2153
 version_url=$(. "${build_dir}/os-release.supervisor" && echo "${SUPERVISOR_VERSION_URL}")
 
-APPARMOR_URL="https://version.home-assistant.io/apparmor_${channel}.txt"
+APPARMOR_URL="https://haversion.jethome.com/apparmor_${channel}.txt"
 
 # Make image
 rm -f "${data_img}"
-truncate --size="1280M" "${data_img}"
+truncate --size="6000M" "${data_img}"
 mkfs.ext4 -L "hassos-data" -E lazy_itable_init=0,lazy_journal_init=0 "${data_img}"
 
 # Mount / init file structs
