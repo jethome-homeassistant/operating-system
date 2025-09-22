@@ -10,6 +10,7 @@ DEFCONFIGS := $(foreach tree,$(BR2_EXTERNAL_ALL),$(wildcard $(tree)/configs/*_de
 
 TARGETS := $(notdir $(patsubst %_defconfig,%,$(DEFCONFIGS)))
 TARGETS_CONFIG := $(notdir $(patsubst %_defconfig,%-config,$(DEFCONFIGS)))
+CPU_CORES := $(shell nproc)
 
 # Board names must be unique across all external trees
 DUPLICATE_TARGETS := $(sort $(foreach t,$(TARGETS),$(if $(filter-out 1,$(words $(filter $(t),$(TARGETS)))),$(t))))
