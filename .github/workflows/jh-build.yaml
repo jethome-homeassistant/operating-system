@@ -45,6 +45,29 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check version file URL of JetHub defconfigs
+        shell: bash
+        run: |
+          # Without BR2_PACKAGE_HASSIO_VERSION_URL Supervisor reads the upstream
+          # version file, which lists no JetHub machines: updates never arrive.
+          shopt -s nullglob
+          defconfigs=(buildroot-external/configs/jethub_*_defconfig)
+          if [ "${#defconfigs[@]}" -eq 0 ]; then
+            echo "::error::No buildroot-external/configs/jethub_*_defconfig found"
+            exit 1
+          fi
+          status=0
+          for defconfig in "${defconfigs[@]}"; do
+            url=$(sed -n 's/^BR2_PACKAGE_HASSIO_VERSION_URL="\(.*\)"$/\1/p' "${defconfig}" | tail -n 1)
+            case "${url}" in
+              https://version.home-assistant.io/*) ;;
+              http://*|https://*) continue ;;
+            esac
+            echo "::error file=${defconfig}::BR2_PACKAGE_HASSIO_VERSION_URL must be the http(s) URL of the JetHome version file, got '${url:-unset}'"
+            status=1
+          done
+          exit "${status}"
+
       - name: Check if build should be published
         id: check_publish
         env:
