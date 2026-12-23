@@ -195,7 +195,8 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name == 'release' }}
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
-    runs-on: ${{ vars.RUNNER }}
+    # A full build on 4 cores exceeds the 6 hour job limit.
+    runs-on: [self-hosted, ubuntu-latest-8core]
 
     steps:
       - name: Checkout source
