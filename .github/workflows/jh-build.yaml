@@ -243,8 +243,6 @@ jobs:
           sudo mkdir -p /mnt/cache/dl
           sudo mkdir /mnt/output
           sudo chown -R runner:runner /mnt/cache /mnt/output
-          sudo apt-get update; sudo apt-get install -y nfs-client
-          sudo mount -t nfs 10.180.76.22:/cache/buildroot-haos/dl /mnt/cache/dl || true
           WORKSPACE_OWNER="$(stat -c '%U:%G' "${GITHUB_WORKSPACE}")"
           # output directory is symlinked for easier access from workspace
           # but for build container it must be mounted as a volume
@@ -253,13 +251,24 @@ jobs:
           sudo chown -R "${WORKSPACE_OWNER}" /mnt/output
           df -h
 
-      - name: "Restore cache: object files"
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /mnt/cache/cc
-          key: haos-cc-${{ matrix.board.id }}
+      # The runner is ephemeral: dl and the local ccache directory start empty.
+      # ccache reads ccache.conf from BR2_CCACHE_DIR (/cache/cc in the build
+      # container) and keeps the objects in the shared remote storage.
+      - name: Prepare build cache
+        env:
+          BR_CCACHE_REMOTE: ${{ vars.BR_CCACHE_REMOTE }}
+        run: |
+          mkdir -p /mnt/cache/cc
+          remote="${CCACHE_REMOTE_STORAGE:-${BR_CCACHE_REMOTE}}"
+          if [ -n "${remote}" ]; then
+            echo "remote_storage = ${remote}" > /mnt/cache/cc/ccache.conf
+          else
+            echo "::warning::No remote ccache storage is configured"
+          fi
 
       - name: Build
+        env:
+          BR_DL_SITE: ${{ vars.BR_DL_SITE }}
         run: |
           BUILDER_UID="$(id -u)"
           BUILDER_GID="$(id -g)"
@@ -268,7 +277,34 @@ jobs:
             -v "${GITHUB_WORKSPACE}:/build" \
             -v "/mnt/cache:/cache" \
             ${{ needs.prepare.outputs.build_container_image }} \
-            make BUILDDIR=/build ${{ matrix.board.defconfig }}
+            make BUILDDIR=/build ${BR_DL_SITE:+BR2_PRIMARY_SITE="${BR_DL_SITE}"} ${{ matrix.board.defconfig }}
+
+      # Buildroot asks BR2_PRIMARY_SITE for <package>/<file> before the upstream
+      # site. Store what came from upstream, also after a failed build.
+      # The hassio package stores container images there without asking the mirror.
+      - name: Upload new downloads to the mirror
+        if: ${{ !cancelled() && vars.BR_DL_SITE != '' && vars.BR_DL_UPLOAD_URL != '' }}
+        env:
+          BR_DL_SITE: ${{ vars.BR_DL_SITE }}
+          BR_DL_UPLOAD_URL: ${{ vars.BR_DL_UPLOAD_URL }}
+          BR_DL_KEY_ID: ${{ secrets.BR_DL_S3_ACCESS_KEY_ID }}
+          BR_DL_SECRET: ${{ secrets.BR_DL_S3_SECRET_ACCESS_KEY }}
+        run: |
+          cd /mnt/cache/dl
+          uploaded=0
+          failed=0
+          while IFS= read -r -d '' f; do
+            path="$(jq -rn --arg s "${f#./}" '$s | split("/") | map(@uri) | join("/")')"
+            code="$(curl -s -o /dev/null -m 30 -w '%{http_code}' -I "${BR_DL_SITE}/${path}" || true)"
+            [ "${code}" = 404 ] || continue
+            if printf 'user = "%s:%s"\n' "${BR_DL_KEY_ID}" "${BR_DL_SECRET}" |
+              curl -fsS -K - --aws-sigv4 "aws:amz:jethome:s3" -T "${f}" "${BR_DL_UPLOAD_URL}/${path}"; then
+              uploaded=$((uploaded + 1))
+            else
+              failed=$((failed + 1))
+            fi
+          done < <(find . -mindepth 2 -maxdepth 2 -type f ! -path './hassio/*' ! -name '.*' -print0)
+          echo "Download mirror: uploaded ${uploaded}, failed ${failed}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Check output
         run: |
@@ -366,19 +402,15 @@ jobs:
           asset_path: output/images/haos_*
 
       - name: Print cache stats
+        if: ${{ !cancelled() }}
         run: |
-          echo "Cache size: $(du -sh /mnt/cache/cc)"
-          echo "Files total: $(find /mnt/cache/cc -mindepth 1 -type f | wc -l)"
-          echo "Old files to remove: $(find /mnt/cache/cc -mindepth 1 -type f -not -anewer output/Makefile | wc -l)"
-          find /mnt/cache/cc -mindepth 1 -type f -not -anewer output/Makefile -delete
-          echo "Cache size after pruning: $(du -sh /mnt/cache/cc)"
-
-      - name: "Save cache: object files"
-        if: github.ref == 'refs/heads/dev-jethub'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /mnt/cache/cc
-          key: haos-cc-${{ matrix.board.id }}-${{ github.run_id }}
+          echo "dl: $(du -sh /mnt/cache/dl)"
+          # host-ccache links against the host libraries built by Buildroot
+          ccache_bin="$(find output/per-package/host-ccache/host/bin output/host/bin -maxdepth 1 -name ccache 2>/dev/null | head -n 1 || true)"
+          if [ -n "${ccache_bin}" ]; then
+            LD_LIBRARY_PATH="$(dirname "$(dirname "${ccache_bin}")")/lib" \
+              "${ccache_bin}" --dir /mnt/cache/cc -s -v || true
+          fi
 
       - name: Generate build summary
         run: |
