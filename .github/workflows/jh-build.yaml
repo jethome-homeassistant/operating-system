@@ -282,6 +282,8 @@ jobs:
       # Buildroot asks BR2_PRIMARY_SITE for <package>/<file> before the upstream
       # site. Store what came from upstream, also after a failed build.
       # The hassio package stores container images there without asking the mirror.
+      # A git archive without a commit hash in its name follows a branch: a stored
+      # copy would hide later commits, so it is always fetched from upstream.
       - name: Upload new downloads to the mirror
         if: ${{ !cancelled() && vars.BR_DL_SITE != '' && vars.BR_DL_UPLOAD_URL != '' }}
         env:
@@ -294,6 +296,9 @@ jobs:
           uploaded=0
           failed=0
           while IFS= read -r -d '' f; do
+            if [[ "${f}" =~ -git[0-9]*\.tar\. && ! "${f}" =~ [0-9a-f]{40} ]]; then
+              continue
+            fi
             path="$(jq -rn --arg s "${f#./}" '$s | split("/") | map(@uri) | join("/")')"
             code="$(curl -s -o /dev/null -m 30 -w '%{http_code}' -I "${BR_DL_SITE}/${path}" || true)"
             [ "${code}" = 404 ] || continue
